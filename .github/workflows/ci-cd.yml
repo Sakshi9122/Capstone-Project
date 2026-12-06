@@ -1,0 +1,90 @@
+name: CI/CD — Build, Test & Deploy to Azure
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    name: Typecheck, Test & Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: |
+          npm install
+          npm --prefix server install
+          npm --prefix client install
+
+      - name: Typecheck server and client
+        run: npm run typecheck
+
+      - name: Run automated API tests
+        run: npm test
+
+      - name: Build client and server
+        run: npm run build
+
+      - name: Prepare Azure deployment bundle
+        run: |
+          mkdir -p deploy/server deploy/client
+          cp -r server/dist deploy/server/dist
+          cp server/package.json deploy/server/package.json
+          cp -r client/dist deploy/client/dist
+          npm --prefix deploy/server install --omit=dev
+          cat << 'EOF' > deploy/package.json
+          {
+            "name": "xyz-events-ems-deploy",
+            "version": "1.0.0",
+            "private": true,
+            "scripts": {
+              "start": "node --no-warnings server/dist/index.js"
+            },
+            "engines": {
+              "node": ">=22.0.0"
+            }
+          }
+          EOF
+
+      - name: Upload deployment artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: azure-webapp-bundle
+          path: deploy
+          retention-days: 5
+
+  deploy-azure:
+    name: Deploy to Azure App Service
+    needs: build-and-test
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download deployment artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: azure-webapp-bundle
+          path: deploy
+
+      - name: Skip notice if Azure secrets are not configured yet
+        if: ${{ secrets.AZURE_WEBAPP_NAME == '' || secrets.AZURE_WEBAPP_PUBLISH_PROFILE == '' }}
+        run: |
+          echo "Azure deployment skipped: set AZURE_WEBAPP_NAME and AZURE_WEBAPP_PUBLISH_PROFILE in GitHub Repository Secrets to enable automatic deployment."
+
+      - name: Deploy to Azure Web App
+        if: ${{ secrets.AZURE_WEBAPP_NAME != '' && secrets.AZURE_WEBAPP_PUBLISH_PROFILE != '' }}
+        uses: azure/webapps-deploy@v3
+        with:
+          app-name: ${{ secrets.AZURE_WEBAPP_NAME }}
+          publish-profile: ${{ secrets.AZURE_WEBAPP_PUBLISH_PROFILE }}
+          package: deploy
